@@ -1,0 +1,39 @@
+scope: pg-ha
+name: pg1
+
+restapi:
+  listen: 0.0.0.0:8008
+  connect_address: pg1:8008
+
+etcd:
+  hosts: etcd:2379
+
+bootstrap:
+  dcs:
+    ttl: 30
+    loop_wait: 10
+    retry_timeout: 10
+    postgresql:
+      parameters:
+        max_connections: 200
+        wal_level: replica
+        tcp_keepalives_idle: 60
+        tcp_keepalives_interval: 10
+        tcp_keepalives_count: 5
+        idle_in_transaction_session_timeout: 60s
+  initdb:
+    - encoding: UTF8
+    - data-checksums
+
+postgresql:
+  listen: 0.0.0.0:5432
+  connect_address: pg1:5432
+  data_dir: /var/lib/postgresql/data
+  authentication:
+    superuser:
+      username: postgres
+      password: postgres
+    replication:
+      username: replicator
+      password: replica_pass
+

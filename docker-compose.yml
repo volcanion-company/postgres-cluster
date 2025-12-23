@@ -1,0 +1,167 @@
+networks:
+  pgnet:
+    name: pgnet
+    driver: bridge
+
+volumes:
+  pg_primary:
+  pg_replica1:
+  pg_replica2:
+  redis-data:
+  prometheus-data:
+  grafana-data:
+
+services:
+  pg-primary:
+    image: postgres:16
+    container_name: pg-primary
+    hostname: pg-primary
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: labdb
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_primary:/var/lib/postgresql/data
+      - ./postgres/primary/postgresql.conf:/etc/postgresql/postgresql.conf
+      - ./postgres/primary/pg_hba.conf:/etc/postgresql/pg_hba.conf
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+    command: postgres -c config_file=/etc/postgresql/postgresql.conf
+    networks: [pgnet]
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+
+  pg-replica1:
+    image: postgres:16
+    container_name: pg-replica1
+    hostname: pg-replica1
+    depends_on: [pg-primary]
+    ports:
+      - "5433:5432"
+    volumes:
+      - pg_replica1:/var/lib/postgresql/data
+      - ./postgres/replica/postgresql.conf:/etc/postgresql/postgresql.conf
+    command: >
+     bash -c "
+       export PGPASSWORD=replica_pass;
+       until pg_basebackup
+         -h pg-primary
+         -D /var/lib/postgresql/data
+         -U replicator
+         -Fp -Xs -P -R;
+       do sleep 5; done &&
+       postgres -c config_file=/etc/postgresql/postgresql.conf
+     "
+    environment:
+      POSTGRES_PASSWORD: postgres
+    networks: [pgnet]
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+
+  pg-replica2:
+    image: postgres:16
+    container_name: pg-replica2
+    hostname: pg-replica2
+    depends_on: [pg-primary]
+    ports:
+      - "5434:5432"
+    volumes:
+      - pg_replica2:/var/lib/postgresql/data
+      - ./postgres/replica/postgresql.conf:/etc/postgresql/postgresql.conf
+    command: >
+      bash -c "
+      export PGPASSWORD=replica_pass;
+      until pg_basebackup
+        -h pg-primary
+        -D /var/lib/postgresql/data
+        -U replicator
+        -Fp -Xs -P -R;
+      do sleep 5; done &&
+      postgres -c config_file=/etc/postgresql/postgresql.conf
+      "
+    environment:
+      POSTGRES_PASSWORD: postgres
+    networks: [pgnet]
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+
+  haproxy:
+    image: haproxy:2.9
+    container_name: haproxy
+    ports:
+      - "5435:5435" # write
+      - "5436:5436" # read
+    volumes:
+      - ./haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg
+    depends_on:
+      - pg-primary
+      - pg-replica1
+      - pg-replica2
+    networks: [pgnet]
+    deploy:
+      resources:
+        limits:
+          memory: 64m
+
+  pgbouncer:
+    image: edoburu/pgbouncer
+    container_name: pgbouncer
+    ports:
+      - "6432:6432"
+    volumes:
+      - ./pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini
+      - ./pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt
+    depends_on:
+      - haproxy
+    networks: [pgnet]
+    deploy:
+      resources:
+        limits:
+          memory: 64m
+
+  redis:
+    image: redis:7-alpine
+    container_name: volcanion-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    command: redis-server --appendonly yes --requirepass redis_password
+    networks: [pgnet]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: volcanion-prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus-data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+    networks: [pgnet]
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: volcanion-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    volumes:
+      - grafana-data:/var/lib/grafana
+    networks: [pgnet]
